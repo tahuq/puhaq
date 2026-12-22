@@ -1,108 +1,56 @@
-# puhaq
+# casid
 
-puhaq validates HTML pages for title watch and reports problems in a stable, sortable format.
+SQLite health checker: casid opens a database read only and reports the things that tend to hurt after an application has been running for months.
 
-Title watch checks for HTML pages (typescript, single file, no dependencies)
-
-
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about title watch
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/puhaq/releases) and [wiki](https://github.com/tahuq/puhaq/wiki)
-
-## The problem
-
-The lang attribute affects hyphenation and screen reader voice. That alone justifies a check. Add the fact that inline event handlers block a strict content security policy.
-
-## Setup
+## Run it
 
 ```sh
-npm install github:tahuq/puhaq
+casid app.db
 ```
 
-Zero dependencies; requires Node 20 or newer.
-
-## Quick start
-
-```sh
-npx puhaq sample.html
+```
+journal mode        delete   (writers block readers; consider WAL)
+foreign keys        3 orphaned rows in order_items
+free pages          38% of file is empty space
+page size           1024     (4096 suits this filesystem)
+planner statistics  never gathered
+largest table       events, 1.9 GB of 2.4 GB
 ```
 
-From code:
+## Reading each line
 
-```ts
-import { run } from "./index";
+**Journal mode.** The rollback journal makes a writer exclude everyone. Write ahead logging lets readers carry on. It creates two extra files beside the database and does not work over network shares.
 
-process.exitCode = run(["--stop", "sample.html"]);
-```
+**Orphans.** SQLite enforces foreign keys only when a connection turns them on with `PRAGMA foreign_keys=ON`. Many applications never do, so broken references accumulate without an error.
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+**Free space.** Deleting rows does not shrink the file. `VACUUM` does, but it needs spare disk roughly the size of the database and an exclusive lock while it works.
 
-## Command-line options
+**Statistics.** Without `ANALYZE` the query planner guesses at table sizes, and a guess that was fine with a hundred rows can be poor with ten million.
 
-| Option | Effect |
-|---|---|
-| `--json` | emit a JSON array of findings |
-| `--stop` | halt after the first failing check |
-| `--first N` | check only the first N pages |
+## Installing
 
-## Checks
+Any Python 3.10 build that includes the `sqlite3` module will do. Drop `casid.py` where you like; there is nothing to configure.
 
-- Relative links resolve against the base element when one is present.
-- Browsers repair broken markup differently than strict parsers.
-- Heading levels are often skipped, which hurts navigation for screen readers.
+## Options
 
-## Common questions
+`--quick` skips the orphan scan and table sizing, which are the slow parts. `--script` prints the SQL that would address each finding and runs none of it. `--json` is there for monitoring. `--busy-timeout 5000` waits for a lock instead of failing immediately.
 
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
+## Safety
 
-**Large inputs?**
-It reads pages incrementally, so memory use stays low.
+The file is opened through a URI with `mode=ro`. A database in WAL mode may still need its `-shm` file to be writable for any reader, so on a read only mount casid asks you to add `--immutable`. Use that only when you are sure no other process is writing, otherwise the answers can be garbage.
 
-**Does it touch the original HTML pages?**
-Never. Fixes, if requested, go to a new file.
+Never copy a live database with `cp`. Take a snapshot with `sqlite3 app.db ".backup snap.db"` and inspect the copy if you want to be completely hands off.
 
-**Same input, same output?**
-Yes, byte for byte.
+## Exit status
 
+0 for nothing to report, 1 for advice, 2 for damage found by `integrity_check`. A 2 means stop writing and restore from backup; no flag here repairs corruption.
 
-## Not supported
+## Beyond its reach
 
-Pathological inputs may be slow; correctness wins.
+Slow queries depend on the statements your program sends, and a file on disk does not record them. Turn on tracing in your application and run `EXPLAIN QUERY PLAN` on what it finds. Encrypted databases cannot be read without the matching extension and are reported as not a database.
 
-## Reporting issues
+## Acting on the advice
 
-Pull requests should add a test that fails before the fix.
+Switching to WAL is a single statement, `PRAGMA journal_mode=WAL`, and it persists in the file. Afterwards watch the size of the `-wal` companion: a reader that holds a transaction open for hours prevents checkpoints and lets it grow without bound.
 
-## Reference
-
-The lang attribute affects hyphenation and screen reader voice. Inline event handlers block a strict content security policy. Relative links resolve against the base element when one is present. Browsers repair broken markup differently than strict parsers. Heading levels are often skipped, which hurts navigation for screen readers. A canonical link only helps when it points to a reachable page.
-
-## Example run
-
-```
-[OK] puhaq page=1 the lang attribute affects hyphenation and screen reader voi
-[FIXABLE] puhaq page=2 inline event handlers block a strict content security policy
-[FIXABLE] puhaq page=3 relative links resolve against the base element when one is 
-[FIXABLE] puhaq page=4 browsers repair broken markup differently than strict parser
-[FIXABLE] puhaq page=5 heading levels are often skipped, which hurts navigation for
-[WARN] puhaq page=6 a canonical link only helps when it points to a reachable pa
-[FIXABLE] puhaq page=7 the lang attribute affects hyphenation and screen reader voi
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Unclear input is flagged rather than interpreted. Stable ordering of results. Results on stdout, errors on stderr.
-
-## Releases
-
-- 0.1.0 published as a GitHub release.
+Before turning on foreign key enforcement, repair the orphans, or the first update touching those rows will fail at an awkward moment. Running `ANALYZE` is safe at any time and finishes in seconds for most application databases; schedule it after large imports.
